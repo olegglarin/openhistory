@@ -152,7 +152,19 @@ function repairPlainDraft(value: Record<string, unknown>, error: unknown): Recor
   let changed = false;
   for (const rawIssue of error.issues) {
     if (!rawIssue || typeof rawIssue !== "object") continue;
-    const issue = rawIssue as { code?: unknown; path?: unknown; expected?: unknown };
+    const issue = rawIssue as { code?: unknown; path?: unknown; expected?: unknown; keys?: unknown };
+    // A schema declared with .strict() rejects the entire object for one extra
+    // key. Drop the unrecognized keys so the model's additions cannot discard
+    // an otherwise valid draft.
+    if (issue.code === "unrecognized_keys" && Array.isArray(issue.keys)) {
+      for (const extra of issue.keys) {
+        if (typeof extra === "string" && extra in repaired) {
+          delete repaired[extra];
+          changed = true;
+        }
+      }
+      continue;
+    }
     if (issue.code !== "invalid_type" || !Array.isArray(issue.path) || issue.path.length !== 1) continue;
     const key = issue.path[0];
     if (typeof key !== "string") continue;
@@ -162,6 +174,12 @@ function repairPlainDraft(value: Record<string, unknown>, error: unknown): Recor
     if (issue.expected === "array") {
       if (!(key in repaired)) {
         repaired[key] = [];
+        changed = true;
+      } else if (typeof repaired[key] === "string") {
+        // Models routinely collapse a one-item list into a bare string. Wrap
+        // it so a usable answer is not discarded over a shape difference.
+        const text = (repaired[key] as string).trim();
+        repaired[key] = text ? [text] : [];
         changed = true;
       }
     } else if (issue.expected === "string") {
