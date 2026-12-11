@@ -17,6 +17,23 @@ const STRUCTURED_OUTPUT_REJECTION =
 // chat_template_kwargs.enable_thinking disables the thinking mode.
 const THINKING_DISABLE_BODY = { chat_template_kwargs: { enable_thinking: false } };
 
+// Node's fetch validates TLS against its own bundled CA list, which does not
+// include enterprise roots such as an internal NetCracker CA. Chromium's
+// network stack resolves the same host against the system trust store, so
+// prefer Electron's net.fetch when running inside Electron and fall back to
+// the global fetch (tests, plain Node) otherwise. The electron module is
+// required lazily because it exposes no `net` export outside the Electron
+// runtime.
+const systemFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  try {
+    const electron = require("electron") as { net?: { fetch: typeof fetch } };
+    if (electron.net?.fetch) return electron.net.fetch(input as string, init);
+  } catch {
+    // Not running under Electron; use the platform fetch below.
+  }
+  return fetch(input, init);
+}) as typeof fetch;
+
 export class CustomProvider implements InferenceProviderAdapter {
   readonly provider = "custom" as const;
   readonly endpoint: string;
@@ -26,7 +43,7 @@ export class CustomProvider implements InferenceProviderAdapter {
 
   constructor(apiKey: string, readonly model: string, endpoint: string, client?: OpenAI) {
     this.endpoint = normalizeCustomEndpoint(endpoint);
-    this.client = client ?? new OpenAI({ apiKey, baseURL: this.endpoint });
+    this.client = client ?? new OpenAI({ apiKey, baseURL: this.endpoint, fetch: systemFetch });
   }
 
   async generate<T>(request: StructuredGenerationRequest<T>): Promise<T> {
