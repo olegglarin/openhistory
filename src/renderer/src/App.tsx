@@ -77,6 +77,16 @@ export function App(): React.JSX.Element {
     void window.openHistory.getBootstrap().then(setState).catch(() => {
       setStartupError("OpenHistory could not load its local state.");
     });
+    // The main process withholds live activity while the window is hidden, so
+    // a visible window must re-pull the accumulated state on each reveal.
+    const refetchOnReveal = () => {
+      if (document.hidden) return;
+      void window.openHistory.getBootstrap().then((next) => {
+        setState((current) => current ? { ...current, ...next } : next);
+      }).catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", refetchOnReveal);
+    window.addEventListener("focus", refetchOnReveal);
     const unsubscribe = [
       window.openHistory.onActivityEvent((event) => {
         setState((current) => current ? {
@@ -107,7 +117,11 @@ export function App(): React.JSX.Element {
         selectPage("Settings");
       })
     ];
-    return () => unsubscribe.forEach((remove) => remove());
+    return () => {
+      unsubscribe.forEach((remove) => remove());
+      document.removeEventListener("visibilitychange", refetchOnReveal);
+      window.removeEventListener("focus", refetchOnReveal);
+    };
   }, []);
 
   async function toggleCollection(): Promise<void> {

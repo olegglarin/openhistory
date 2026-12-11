@@ -21,19 +21,16 @@ export function reconcileProtectedHistory(
   options: ActivityPrivacyOptions = {}
 ): PrivacyReconciliationResult {
   const rawEventsRemoved = scrubProtectedActivityEvents(dataDirectory, options);
-  const episodes = new Map(segmentActivityEvents(
-    loadActivityEvents(dataDirectory, undefined, options),
-    options
-  ).map((episode) => [
-    episode.id,
-    episode.events.map((event) => event.id)
-  ]));
 
+  // Re-deriving every episode means parsing the whole activity history into
+  // memory. That is only needed when protected events were actually removed,
+  // because then timeline items may have lost their source evidence. In the
+  // common case the scrub changed nothing and the stored revisions still
+  // describe the live data, so the walk can be skipped entirely.
   const allTimeline = timelineStore.loadAll();
-  const timeline = allTimeline.filter((item) => {
-    const sourceEventIds = episodes.get(item.id);
-    return Boolean(sourceEventIds && sameValues(item.sourceEventIds ?? [], sourceEventIds));
-  });
+  const timeline = rawEventsRemoved > 0
+    ? retainTimelineWithLiveEvidence(dataDirectory, allTimeline, options)
+    : allTimeline;
   if (timeline.length !== allTimeline.length) timelineStore.replaceAll(timeline);
 
   const timelineById = new Map(timeline.map((item) => [item.id, item]));
@@ -60,6 +57,25 @@ export function reconcileProtectedHistory(
     hourItemsRemoved: allHours.length - hours.length,
     dailyRollupsRemoved: allDailyRollups.length - dailyRollups.length
   };
+}
+
+function retainTimelineWithLiveEvidence(
+  dataDirectory: string,
+  timeline: ReturnType<TimelineStore["loadAll"]>,
+  options: ActivityPrivacyOptions
+): ReturnType<TimelineStore["loadAll"]> {
+  const episodes = new Map(segmentActivityEvents(
+    loadActivityEvents(dataDirectory, undefined, options),
+    options
+  ).map((episode) => [
+    episode.id,
+    episode.events.map((event) => event.id)
+  ]));
+
+  return timeline.filter((item) => {
+    const sourceEventIds = episodes.get(item.id);
+    return Boolean(sourceEventIds && sameValues(item.sourceEventIds ?? [], sourceEventIds));
+  });
 }
 
 function sameValues(left: string[], right: string[]): boolean {

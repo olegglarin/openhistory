@@ -8,6 +8,8 @@ import { ActivityPrivacyFilter } from "./privacy-policy";
 
 const MAX_RECENT_EVENTS = 250;
 const ACCESSIBILITY_CHECK_INTERVAL_MS = 1_000;
+const ACCESSIBILITY_FAST_WINDOW_MS = 60_000;
+const ACCESSIBILITY_STEADY_INTERVAL_MS = 10_000;
 
 interface NativeCollectorConfiguration {
   captureWindowTitles: boolean;
@@ -41,7 +43,7 @@ export class CollectorService extends EventEmitter {
   accessibilityTrusted = false;
   private active = false;
   private generation = 0;
-  private accessibilityTimer?: ReturnType<typeof setInterval>;
+  private accessibilityTimer?: ReturnType<typeof setTimeout>;
   private privacyFilter = new ActivityPrivacyFilter();
   private nativeBinding?: NativeCollectorBinding;
 
@@ -184,22 +186,33 @@ export class CollectorService extends EventEmitter {
 
   private startAccessibilityMonitor(): void {
     if (this.accessibilityTimer || !this.enabled) return;
-    this.accessibilityTimer = setInterval(() => {
-      let trusted: boolean;
+    // Permission is usually granted during the first minute after launch, which
+    // justifies a fast poll there. Afterwards it only changes when the user
+    // edits System Settings by hand, so the steady-state poll backs off.
+    const startedAt = Date.now();
+    const poll = () => {
       try {
-        trusted = this.native().isTrusted();
+        const trusted = this.native().isTrusted();
+        if (trusted !== this.accessibilityTrusted) {
+          this.accessibilityTrusted = trusted;
+          this.restart();
+        }
       } catch {
-        return;
+        // Transient native failure: retry on the next tick.
       }
-      if (trusted === this.accessibilityTrusted) return;
-      this.accessibilityTrusted = trusted;
-      this.restart();
-    }, ACCESSIBILITY_CHECK_INTERVAL_MS);
+      const nextDelay = Date.now() - startedAt < ACCESSIBILITY_FAST_WINDOW_MS
+        ? ACCESSIBILITY_CHECK_INTERVAL_MS
+        : ACCESSIBILITY_STEADY_INTERVAL_MS;
+      this.accessibilityTimer = setTimeout(poll, nextDelay);
+      this.accessibilityTimer.unref?.();
+    };
+    this.accessibilityTimer = setTimeout(poll, ACCESSIBILITY_CHECK_INTERVAL_MS);
+    this.accessibilityTimer.unref?.();
   }
 
   private stopAccessibilityMonitor(): void {
     if (!this.accessibilityTimer) return;
-    clearInterval(this.accessibilityTimer);
+    clearTimeout(this.accessibilityTimer);
     this.accessibilityTimer = undefined;
   }
 

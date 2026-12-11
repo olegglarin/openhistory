@@ -135,6 +135,56 @@ export function loadActivityEvents(
   }
 }
 
+const SCRUB_STATE_FILE = "privacy-scrub-state.json";
+
+interface ScrubState {
+  version: number;
+  captureEmailActivity: boolean;
+  captureMessagingActivity: boolean;
+  files: Record<string, number>;
+}
+
+function scrubStatePath(dataDirectory: string): string {
+  return resolve(dataDirectory, SCRUB_STATE_FILE);
+}
+
+function loadScrubState(
+  dataDirectory: string,
+  options: ActivityPrivacyOptions
+): ScrubState {
+  const fresh: ScrubState = {
+    version: 1,
+    captureEmailActivity: options.captureEmailActivity ?? false,
+    captureMessagingActivity: options.captureMessagingActivity ?? false,
+    files: {}
+  };
+  try {
+    const parsed = JSON.parse(readFileSync(scrubStatePath(dataDirectory), "utf8")) as Partial<ScrubState>;
+    if (parsed.version !== 1) return fresh;
+    if (parsed.captureEmailActivity !== fresh.captureEmailActivity ||
+        parsed.captureMessagingActivity !== fresh.captureMessagingActivity) {
+      // A changed privacy option alters which events are protected, so every
+      // previously scrubbed file must be rescanned.
+      return fresh;
+    }
+    return { ...fresh, files: parsed.files ?? {} };
+  } catch {
+    return fresh;
+  }
+}
+
+function saveScrubState(dataDirectory: string, state: ScrubState): void {
+  const path = scrubStatePath(dataDirectory);
+  const temporaryPath = `${path}.tmp-${process.pid}`;
+  try {
+    writeFileSync(temporaryPath, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    chmodSync(temporaryPath, 0o600);
+    renameSync(temporaryPath, path);
+  } catch {
+    // The marker is an optimisation only; a failure just rescans next launch.
+  }
+}
+
 export function scrubProtectedActivityEvents(
   dataDirectory: string,
   options: ActivityPrivacyOptions = {}
@@ -149,9 +199,24 @@ export function scrubProtectedActivityEvents(
     return 0;
   }
 
+  const state = loadScrubState(dataDirectory, options);
+  const nextFiles: Record<string, number> = {};
   const privacyFilter = new ActivityPrivacyFilter(options);
   for (const file of files) {
     const path = resolve(dataDirectory, file);
+    let stats: { mtimeMs: number };
+    try {
+      stats = statSync(path);
+    } catch {
+      continue;
+    }
+    // The scrub is idempotent for the current privacy options, so a file whose
+    // mtime matches the last completed scrub needs no rescan. Any append or
+    // rewrite changes the mtime and forces a full pass.
+    if (state.files[file] === stats.mtimeMs) {
+      nextFiles[file] = stats.mtimeMs;
+      continue;
+    }
     const lines = readFileSync(path, "utf8").split("\n");
     let changed = false;
     const kept = lines.flatMap((line): string[] => {
@@ -164,14 +229,23 @@ export function scrubProtectedActivityEvents(
       removed += 1;
       return filtered.map((candidate) => JSON.stringify(candidate));
     });
-    if (!changed) continue;
+    if (!changed) {
+      nextFiles[file] = stats.mtimeMs;
+      continue;
+    }
 
     const temporaryPath = `${path}.privacy-scrub-${process.pid}`;
     writeFileSync(temporaryPath, kept.length ? `${kept.join("\n")}\n` : "", { mode: 0o600 });
     chmodSync(temporaryPath, 0o600);
     renameSync(temporaryPath, path);
     eventFileCache.delete(path);
+    try {
+      nextFiles[file] = statSync(path).mtimeMs;
+    } catch {
+      // If the rewrite cannot be re-stat'd, leave it unmarked to rescan later.
+    }
   }
+  saveScrubState(dataDirectory, { ...state, files: nextFiles });
   return removed;
 }
 

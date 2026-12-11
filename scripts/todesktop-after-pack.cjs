@@ -1,5 +1,5 @@
 const { execFileSync } = require("node:child_process");
-const { cpSync, existsSync, mkdirSync, rmSync, statSync } = require("node:fs");
+const { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } = require("node:fs");
 const path = require("node:path");
 
 const SUPPORTED_ARCHITECTURES = new Set([1, 3, 4]);
@@ -45,8 +45,26 @@ module.exports = async ({ appDir, appOutDir, arch, packager }) => {
     cpSync(source, path.join(destination, name));
   }
   verifyNativeBundle(destination);
+  const removedLocales = pruneUnusedLocales(application);
   console.log(`Embedded baseline-signed universal native components for ToDesktop Developer ID signing: ${destination}`);
+  console.log(`Removed ${removedLocales} unused Electron locale bundles`);
 };
+
+// OpenHistory ships English only. Electrons bundles 220 .lproj directories
+// that account for roughly 47 MB; keeping one removes the rest for free.
+const KEPT_LOCALES = new Set(["en.lproj", "en_GB.lproj", "Base.lproj"]);
+
+function pruneUnusedLocales(application) {
+  const resources = path.join(application, "Contents", "Frameworks", "Electron Framework.framework", "Versions", "A", "Resources");
+  if (!existsSync(resources)) return 0;
+  let removed = 0;
+  for (const name of readdirSync(resources)) {
+    if (!name.endsWith(".lproj") || KEPT_LOCALES.has(name)) continue;
+    rmSync(path.join(resources, name), { recursive: true, force: true });
+    removed += 1;
+  }
+  return removed;
+}
 
 function verifyNativeBundle(bundle) {
   for (const name of ["openhistory-native.node", "libOpenHistoryCollector.dylib", "foundation-model-worker"]) {

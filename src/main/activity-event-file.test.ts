@@ -195,10 +195,55 @@ test("atomically scrubs protected-app records while retaining ordinary and malfo
   }
 });
 
+test("skips rescanning already scrubbed files but still catches later appends", () => {
+  const directory = mkdtempSync(join(tmpdir(), "openhistory-scrub-incremental-"));
+  try {
+    const path = join(directory, "events-2026-08-14.jsonl");
+    writeFileSync(path, [
+      JSON.stringify(event("ordinary", "2026-08-14T00:00:00Z", "pointer_click")),
+      JSON.stringify({
+        ...event("private", "2026-08-14T00:00:01Z", "ui_snapshot"),
+        application: { bundleIdentifier: "com.apple.UserNotificationCenter", processIdentifier: 9 }
+      })
+    ].join("\n"));
+
+    assert.equal(scrubProtectedActivityEvents(directory), 1);
+    // A second pass over an unchanged file finds nothing left to remove.
+    assert.equal(scrubProtectedActivityEvents(directory), 0);
+
+    appendFileSync(path, `\n${JSON.stringify({
+      ...event("late-private", "2026-08-14T00:00:02Z", "ui_snapshot"),
+      application: { bundleIdentifier: "com.apple.UserNotificationCenter", processIdentifier: 9 }
+    })}\n`);
+    assert.equal(scrubProtectedActivityEvents(directory), 1);
+    assert(!readFileSync(path, "utf8").includes("late-private"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("rescans every file when the privacy options change", () => {
+  const directory = mkdtempSync(join(tmpdir(), "openhistory-scrub-options-"));
+  try {
+    const path = join(directory, "events-2026-08-14.jsonl");
+    writeFileSync(path, JSON.stringify({
+      ...event("mail", "2026-08-14T00:00:00Z", "ui_snapshot"),
+      application: { bundleIdentifier: "com.apple.mail", processIdentifier: 12 }
+    }));
+
+    assert.equal(scrubProtectedActivityEvents(directory, { captureEmailActivity: true }), 0);
+    // Turning email capture off makes the same record protected, so the cached
+    // "already scrubbed" marker must not suppress the rescan.
+    assert.equal(scrubProtectedActivityEvents(directory, { captureEmailActivity: false }), 1);
+    assert(!readFileSync(path, "utf8").includes("\"mail\""));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("loaded history removes adult browsing and password-field content", () => {
   const directory = mkdtempSync(join(tmpdir(), "openhistory-private-browser-loader-"));
-  try {
-    const path = join(directory, "events-2026-08-15.jsonl");
+  try {    const path = join(directory, "events-2026-08-15.jsonl");
     writeFileSync(path, [
       JSON.stringify({
         ...event("adult", "2026-08-15T00:00:00Z", "url_changed"),

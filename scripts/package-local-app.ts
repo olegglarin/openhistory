@@ -12,6 +12,21 @@ import { resolve } from "node:path";
 import { readFileSync, statSync } from "node:fs";
 
 const root = resolve(import.meta.dirname, "..");
+
+// Files that never reach a runtime code path. The renderer dependencies are
+// already inlined into the Vite bundle under out/renderer, and type
+// declarations plus source maps are development-only artifacts.
+const NON_RUNTIME_MODULES = new Set([
+  "@types",
+  "electron",
+  "electron-vite",
+  "react",
+  "react-dom",
+  "tsx",
+  "typescript",
+  "vite"
+]);
+
 const architecture = hostArchitecture();
 if (process.platform !== "darwin" || (architecture !== "arm64" && architecture !== "x64")) {
   throw new Error("Local OpenHistory packaging supports ARM64 and Intel macOS hosts only");
@@ -90,13 +105,28 @@ execFileSync("codesign", ["--force", "--deep", "--sign", "-", "--timestamp=none"
 verifyApplication(application);
 process.stdout.write(`Local application ready: ${application}\n`);
 
+function isNonRuntimePath(path: string): boolean {
+  if (/\.(?:d\.[cm]?ts|map)$/.test(path)) return true;
+  if (/^\/node_modules\/.+\/(?:CHANGELOG|README|HISTORY)\.md$/i.test(path)) return true;
+  if (!path.includes("/node_modules/")) return false;
+  if (/(?:^|\/)(?:__tests__|tests?|docs|examples|benchmarks?)\//.test(path)) return true;
+  // Vendored TypeScript sources: only the compiled JavaScript beside them runs.
+  if (/^\/node_modules\/.+\/src\/.+\.ts$/.test(path)) return true;
+  const match = /^\/node_modules\/(?:@[^/]+\/[^/]+|[^/]+)/.exec(path);
+  if (!match) return false;
+  const packageName = match[0].slice("/node_modules/".length);
+  return NON_RUNTIME_MODULES.has(packageName) ||
+    NON_RUNTIME_MODULES.has(packageName.split("/")[0]);
+}
+
 function ignoreOutsideRuntimeAllowlist(candidate: string): boolean {
   const path = candidate.replaceAll("\\", "/");
   if (path === "" || path === "/package.json") return false;
   const allowedDirectory = ["/out", "/node_modules"].some(
     (directory) => path === directory || path.startsWith(`${directory}/`)
   );
-  return !allowedDirectory;
+  if (!allowedDirectory) return true;
+  return isNonRuntimePath(path);
 }
 
 function verifyApplication(applicationPath: string): void {

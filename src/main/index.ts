@@ -605,7 +605,7 @@ async function initialize(): Promise<void> {
     join(config.dataDirectory, "daily-rollups"),
     join(config.dataDirectory, "memory")
   );
-  const privacyReconciliation = reconcileProtectedHistory(
+  const startupPrivacyReconciliation = () => reconcileProtectedHistory(
     config.dataDirectory,
     timelineStore,
     hourStore,
@@ -615,9 +615,6 @@ async function initialize(): Promise<void> {
       captureMessagingActivity: settings.captureMessagingActivity
     }
   );
-  if (Object.values(privacyReconciliation).some((count) => count > 0)) {
-    console.info("Removed protected activity from local history", privacyReconciliation);
-  }
   timeline = new TimelineCoordinator(
     config.dataDirectory,
     timelineStore,
@@ -654,7 +651,6 @@ async function initialize(): Promise<void> {
     )
   );
   agentMcp.on("state", sendAgentAccessState);
-  await agentMcp.start();
 
   handleTrustedIpc(IPC_CHANNELS.getBootstrap, () => bootstrapState());
   handleTrustedIpc(IPC_CHANNELS.quitApp, () => app.quit());
@@ -934,11 +930,17 @@ async function initialize(): Promise<void> {
   });
 
   collector.on("event", (event) => {
-    mainWindow?.webContents.send(IPC_CHANNELS.activityEvent, event);
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      mainWindow.webContents.send(IPC_CHANNELS.activityEvent, event);
+    }
     if (event.kind === "collector_started") refreshTray();
   });
   collector.on("state", (state) => {
-    mainWindow?.webContents.send(IPC_CHANNELS.collectorState, state);
+    // Collector state also drives tray iconography, which must follow the
+    // captured transition even while the window is hidden.
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      mainWindow.webContents.send(IPC_CHANNELS.collectorState, state);
+    }
     refreshTray();
   });
 
@@ -951,10 +953,38 @@ async function initialize(): Promise<void> {
   }
   if (settings.privacyNoticeVersion >= CURRENT_PRIVACY_NOTICE_VERSION) collector.start();
   derivedStateTimer = setInterval(() => {
-    if (mainWindow && !mainWindow.isDestroyed()) sendDerivedState();
+    // A hidden menu-bar window cannot render the payload, so the broadcast is
+    // deferred to the next show, which refreshes state anyway.
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) sendDerivedState();
   }, 60_000);
   initialHistoryTimer = setTimeout(buildHistoryIfNeeded, 15_000);
   automaticHistoryTimer = setInterval(buildHistoryIfNeeded, AUTOMATIC_HISTORY_INTERVAL_MS);
+
+  // Starting the MCP server rebuilds the projection store and binds a socket.
+  // Neither is needed for the first paint, so it runs once the window is up.
+  setImmediate(() => {
+    agentMcp.start().catch((error: unknown) => {
+      console.error("Agent MCP server failed to start", {
+        name: error instanceof Error ? error.name : "UnknownError"
+      });
+    });
+  });
+
+  // Reconciling protected history rescans every recorded activity file. Running
+  // it after the window paints keeps that work off the launch path; no part of
+  // the first render depends on the result.
+  setImmediate(() => {
+    try {
+      const reconciliation = startupPrivacyReconciliation();
+      if (Object.values(reconciliation).some((count) => count > 0)) {
+        console.info("Removed protected activity from local history", reconciliation);
+      }
+    } catch (error) {
+      console.error("Protected history reconciliation failed", {
+        name: error instanceof Error ? error.name : "UnknownError"
+      });
+    }
+  });
 
   app.on("activate", () => {
     if (appPresentationMode === "menuBar") showMenuBarWindow();
