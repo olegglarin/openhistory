@@ -1,7 +1,7 @@
 import type { HourItem, HourState, TimelineItem } from "@shared/contracts";
 import { HourStore } from "./hour-store";
 import { InferenceService } from "./openai-service";
-import { inferenceErrorMetadata, publicInferenceErrorMessage } from "./openai-error";
+import { publicInferenceErrorMessage, reportInferenceFailure } from "./openai-error";
 import { isItemScopedInferenceError } from "./inference/errors";
 import { timelineRevision } from "./provenance";
 import { TimelineStore } from "./timeline-store";
@@ -64,10 +64,7 @@ export class HourCoordinator {
         } catch (error) {
           if (!isItemScopedInferenceError(error)) throw error;
           itemError = error;
-          console.error("Hour consolidation skipped one hour", inferenceErrorMetadata(
-            error,
-            this.inference.provider
-          ));
+          reportInferenceFailure(error, "Hour consolidation", this.inference.provider);
         }
       }
       if (itemError) {
@@ -79,7 +76,7 @@ export class HourCoordinator {
       }
     } catch (error) {
       this.lastError = publicInferenceErrorMessage(error, "Hour consolidation", this.inference.provider);
-      console.error("Hour consolidation failed", inferenceErrorMetadata(error, this.inference.provider));
+      reportInferenceFailure(error, "Hour consolidation", this.inference.provider);
     } finally {
       this.consolidating = false;
     }

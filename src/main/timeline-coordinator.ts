@@ -2,7 +2,10 @@ import type { ActivityEpisode, TimelineState } from "@shared/contracts";
 import { loadActivityEvents } from "./activity-event-file";
 import { segmentActivityEvents } from "./episode-segmenter";
 import { InferenceService } from "./openai-service";
-import { inferenceErrorMetadata, publicInferenceErrorMessage } from "./openai-error";
+import { publicInferenceErrorMessage, reportInferenceFailure } from "./openai-error";
+import { createLogger } from "./logger";
+
+const log = createLogger("timeline");
 import { isItemScopedInferenceError } from "./inference/errors";
 import type { ActivityPrivacyOptions } from "./privacy-policy";
 import { TimelineStore } from "./timeline-store";
@@ -41,6 +44,7 @@ export class TimelineCoordinator {
 
     this.summarizing = true;
     this.lastError = undefined;
+    const startedAt = Date.now();
     onStateChange?.(this.getState());
 
     try {
@@ -48,18 +52,21 @@ export class TimelineCoordinator {
       // Newest first: recent activity must reach the timeline before the
       // older catch-up backlog is digested (pendingEpisodes is chronological).
       const pending = this.pendingEpisodes().slice(-MAX_EPISODES_PER_REQUEST);
+      log.info("summarizing pending episodes", {
+        pending: pending.length,
+        provider: this.inference.provider,
+        model: this.inference.model
+      });
       let itemError: unknown;
-      for (const episode of pending) {
+      let succeeded = 0;      for (const episode of pending) {
         try {
           this.store.save(await this.inference.summarizeEpisode(episode, this.privacyOptions()));
+          succeeded += 1;
           onStateChange?.(this.getState());
         } catch (error) {
           if (!isItemScopedInferenceError(error)) throw error;
           itemError = error;
-          console.error("Timeline summarization skipped one episode", inferenceErrorMetadata(
-            error,
-            this.inference.provider
-          ));
+          reportInferenceFailure(error, `Timeline summarization (episode ${episode.id})`, this.inference.provider);
         }
       }
       if (itemError) {
@@ -69,9 +76,17 @@ export class TimelineCoordinator {
           this.inference.provider
         );
       }
+      log.info("summary cycle finished", {
+        attempted: pending.length,
+        succeeded,
+        failed: pending.length - succeeded,
+        elapsedMs: Date.now() - startedAt,
+        stillPending: this.pendingEpisodes().length
+      });
     } catch (error) {
       this.lastError = publicInferenceErrorMessage(error, "Timeline summarization", this.inference.provider);
-      console.error("Timeline summarization failed", inferenceErrorMetadata(error, this.inference.provider));
+      reportInferenceFailure(error, "Timeline summarization", this.inference.provider);
+      log.warn("summary cycle aborted", { elapsedMs: Date.now() - startedAt, stillPending: this.pendingEpisodes().length });
     } finally {
       this.summarizing = false;
     }

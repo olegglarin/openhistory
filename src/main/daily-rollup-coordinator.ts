@@ -2,7 +2,7 @@ import type { HourItem, DailyRollupItem, DailyRollupState, TimelineItem } from "
 import { HourStore } from "./hour-store";
 import { DailyRollupStore } from "./daily-rollup-store";
 import { InferenceService } from "./openai-service";
-import { inferenceErrorMetadata, publicInferenceErrorMessage } from "./openai-error";
+import { publicInferenceErrorMessage, reportInferenceFailure } from "./openai-error";
 import { isItemScopedInferenceError } from "./inference/errors";
 import { TimelineStore } from "./timeline-store";
 import { timelineRevision } from "./provenance";
@@ -65,10 +65,7 @@ export class DailyRollupCoordinator {
         } catch (error) {
           if (!isItemScopedInferenceError(error)) throw error;
           itemError = error;
-          console.error("Daily rollup consolidation skipped one day", inferenceErrorMetadata(
-            error,
-            this.inference.provider
-          ));
+          reportInferenceFailure(error, "Daily rollup consolidation", this.inference.provider);
         }
       }
       if (itemError) {
@@ -80,7 +77,7 @@ export class DailyRollupCoordinator {
       }
     } catch (error) {
       this.lastError = publicInferenceErrorMessage(error, "Daily rollup consolidation", this.inference.provider);
-      console.error("Daily rollup consolidation failed", inferenceErrorMetadata(error, this.inference.provider));
+      reportInferenceFailure(error, "Daily rollup consolidation", this.inference.provider);
     } finally {
       this.consolidating = false;
     }

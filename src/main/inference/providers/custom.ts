@@ -4,6 +4,9 @@ import type { z } from "zod";
 import { normalizeCustomEndpoint } from "@shared/inference";
 import { InferenceOutputError } from "../errors";
 import type { InferenceProviderAdapter, StructuredGenerationRequest } from "../contracts";
+import { createLogger, preview } from "../../logger";
+
+const log = createLogger("inference:custom");
 
 // OpenAI-compatible servers reject structured output in different words:
 // vLLM reports grammar compilation failures, proxies mention response_format,
@@ -60,6 +63,14 @@ export class CustomProvider implements InferenceProviderAdapter {
   }
 
   private async generateStructured<T>(request: StructuredGenerationRequest<T>): Promise<T> {
+    log.debug("structured request", {
+      model: this.model,
+      schema: request.schemaName,
+      maxOutputTokens: request.maxOutputTokens,
+      inputChars: request.input.length,
+      input: preview(request.input)
+    });
+    const startedAt = Date.now();
     const completion = await this.client.chat.completions.parse({
       model: this.model,
       messages: [
@@ -69,7 +80,17 @@ export class CustomProvider implements InferenceProviderAdapter {
       response_format: zodResponseFormat(request.schema, request.schemaName),
       max_completion_tokens: request.maxOutputTokens
     });
-    const parsed = completion.choices[0]?.message.parsed;
+    const choice = completion.choices[0];
+    log.debug("structured response", {
+      model: completion.model,
+      elapsedMs: Date.now() - startedAt,
+      finishReason: choice?.finish_reason,
+      refusal: choice?.message?.refusal,
+      usage: completion.usage,
+      parsed: choice?.message?.parsed !== undefined,
+      raw: choice?.message?.parsed === undefined ? preview(choice?.message?.content) : undefined
+    });
+    const parsed = choice?.message.parsed;
     if (!parsed) throw new InferenceOutputError("invalid_output");
     return request.schema.parse(parsed);
   }
@@ -148,11 +169,27 @@ function extractJson(content: string): unknown {
 function parseWithRepair<T>(value: unknown, schema: z.ZodType<T>): T {
   const result = schema.safeParse(value);
   if (result.success) return result.data;
+  log.debug("draft did not match the schema", {
+    keys: value && typeof value === "object" ? Object.keys(value as object) : typeof value,
+    issues: result.error.issues.slice(0, 8).map((issue) => ({
+      path: issue.path.join("."),
+      code: issue.code,
+      expected: "expected" in issue ? (issue as { expected?: unknown }).expected : undefined,
+      received: "received" in issue ? (issue as { received?: unknown }).received : undefined
+    })),
+    draft: preview(value)
+  });
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const repaired = repairPlainDraft(value as Record<string, unknown>, result.error);
     if (repaired !== undefined) {
       const reparsed = schema.safeParse(repaired);
-      if (reparsed.success) return reparsed.data;
+      if (reparsed.success) {
+        log.debug("draft recovered by repair", { changedKeys: Object.keys(repaired) });
+        return reparsed.data;
+      }
+      log.debug("repair did not satisfy the schema", { issues: reparsed.error.issues.slice(0, 8) });
+    } else {
+      log.debug("no repair applies to this draft");
     }
   }
   return schema.parse(value);

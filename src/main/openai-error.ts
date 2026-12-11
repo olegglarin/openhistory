@@ -1,5 +1,8 @@
 import { INFERENCE_PROVIDER_LABELS, type InferenceProvider } from "@shared/inference";
 import { inferenceFailureKind } from "./inference/errors";
+import { createLogger } from "./logger";
+
+const log = createLogger("inference");
 
 export function publicInferenceErrorMessage(
   error: unknown,
@@ -32,10 +35,33 @@ export function inferenceErrorMetadata(error: unknown, provider: InferenceProvid
   return {
     provider,
     name: error instanceof Error ? error.name : "UnknownError",
+    message: error instanceof Error ? error.message : undefined,
     status: errorStatus(error),
     kind: inferenceFailureKind(error),
-    issuePaths: safeIssuePaths(error)
+    issuePaths: safeIssuePaths(error),
+    cause: error instanceof Error && error.cause
+      ? {
+          name: error.cause instanceof Error ? error.cause.name : typeof error.cause,
+          message: error.cause instanceof Error ? error.cause.message : undefined
+        }
+      : undefined
   };
+}
+
+// The user-facing message maps many distinct failures onto one sentence, so the
+// raw provider error is reported here once with enough detail to tell them
+// apart: a response-shape mismatch, a filter, a truncation, or a transport fault.
+export function reportInferenceFailure(
+  error: unknown,
+  operation: string,
+  provider: InferenceProvider
+): void {
+  const status = errorStatus(error);
+  const level = status && status >= 500 ? "warn" : "error";
+  log[level](`${operation} failed`, {
+    ...inferenceErrorMetadata(error, provider),
+    stack: error instanceof Error ? error.stack?.split("\n").slice(0, 6).join("\n") : undefined
+  });
 }
 
 function publicOperationFailure(operation: string): string {
